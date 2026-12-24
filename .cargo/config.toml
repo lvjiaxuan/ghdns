@@ -1,0 +1,8 @@
+# crates.io 在部分网络下无法直连，项目内固定使用中科大镜像（稀疏索引）。
+# 如需改回官方源，删除本文件即可。
+
+[source.crates-io]
+replace-with = "ustc"
+
+[source.ustc]
+registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"

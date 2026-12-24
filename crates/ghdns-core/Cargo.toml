@@ -1,0 +1,30 @@
+[package]
+name = "ghdns-core"
+description = "ghdns 核心库：DNS 测试、端口延迟、hosts 区块、系统 DNS、配置"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# 连接封装（UdpClientConnection / TokioAsyncClient 等）在 hickory-client 0.25；
+# hickory-proto 提供报文类型，两者必须锁同一版本线。
+hickory-client = { version = "=0.25", features = [
+  "tls-ring",
+  "https-ring",
+  "quic-ring",
+  "h3-ring",
+  "webpki-roots",
+  "rustls-platform-verifier",
+] }
+hickory-proto = { version = "=0.25", default-features = false }
+ipconfig = "0.3"
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+toml = "0.9"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

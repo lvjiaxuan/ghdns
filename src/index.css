@@ -1,0 +1,138 @@
+/* ghdns 主题：深色为主，浅色可切换。变量为 shadcn/ui 约定，预设通过 oklch() 读取。 */
+@import "@unocss/reset/tailwind.css";
+
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+
+  --background: oklch(0.985 0.002 200);
+  --foreground: oklch(0.2 0.01 220);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.01 220);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.01 220);
+  --primary: oklch(0.58 0.12 190);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.96 0.005 200);
+  --secondary-foreground: oklch(0.3 0.02 210);
+  --muted: oklch(0.96 0.005 200);
+  --muted-foreground: oklch(0.52 0.015 220);
+  --accent: oklch(0.94 0.03 190);
+  --accent-foreground: oklch(0.35 0.08 195);
+  --destructive: oklch(0.58 0.2 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.9 0.005 200);
+  --input: oklch(0.87 0.008 200);
+  --ring: oklch(0.62 0.1 190);
+
+  --chart-1: oklch(0.62 0.13 190);
+  --chart-2: oklch(0.55 0.15 150);
+  --chart-3: oklch(0.7 0.12 80);
+  --chart-4: oklch(0.6 0.18 40);
+  --chart-5: oklch(0.6 0.15 280);
+
+  --sidebar: oklch(0.975 0.004 200);
+  --sidebar-foreground: oklch(0.2 0.01 220);
+  --sidebar-primary: oklch(0.58 0.12 190);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.94 0.03 190);
+  --sidebar-accent-foreground: oklch(0.35 0.08 195);
+  --sidebar-border: oklch(0.9 0.005 200);
+  --sidebar-ring: oklch(0.62 0.1 190);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.165 0.008 230);
+  --foreground: oklch(0.95 0.005 200);
+  --card: oklch(0.205 0.01 230);
+  --card-foreground: oklch(0.95 0.005 200);
+  --popover: oklch(0.205 0.01 230);
+  --popover-foreground: oklch(0.95 0.005 200);
+  --primary: oklch(0.72 0.12 188);
+  --primary-foreground: oklch(0.17 0.03 210);
+  --secondary: oklch(0.27 0.012 230);
+  --secondary-foreground: oklch(0.95 0.005 200);
+  --muted: oklch(0.27 0.012 230);
+  --muted-foreground: oklch(0.7 0.01 220);
+  --accent: oklch(0.3 0.035 195);
+  --accent-foreground: oklch(0.9 0.04 190);
+  --destructive: oklch(0.66 0.19 22);
+  --destructive-foreground: oklch(0.98 0 0);
+  --border: oklch(1 0 0 / 11%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.6 0.1 188);
+
+  --chart-1: oklch(0.72 0.12 188);
+  --chart-2: oklch(0.68 0.14 150);
+  --chart-3: oklch(0.75 0.13 80);
+  --chart-4: oklch(0.66 0.18 40);
+  --chart-5: oklch(0.68 0.15 280);
+
+  --sidebar: oklch(0.19 0.01 230);
+  --sidebar-foreground: oklch(0.95 0.005 200);
+  --sidebar-primary: oklch(0.72 0.12 188);
+  --sidebar-primary-foreground: oklch(0.17 0.03 210);
+  --sidebar-accent: oklch(0.3 0.035 195);
+  --sidebar-accent-foreground: oklch(0.9 0.04 190);
+  --sidebar-border: oklch(1 0 0 / 11%);
+  --sidebar-ring: oklch(0.6 0.1 188);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family:
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "PingFang SC",
+    system-ui,
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  border-color: var(--border);
+}
+
+code,
+kbd,
+pre,
+.font-mono {
+  font-family:
+    "Cascadia Mono",
+    "Cascadia Code",
+    Consolas,
+    "JetBrains Mono",
+    ui-monospace,
+    monospace;
+}
+
+/* Windows 滚动条与主题一致 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--foreground) 22%, transparent);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklch, var(--foreground) 38%, transparent);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
