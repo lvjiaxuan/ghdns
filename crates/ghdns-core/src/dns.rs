@@ -1,14 +1,14 @@
 //! DNS 查询：UDP / DoT / DoH / DoH3，基于 hickory 0.25。
 //!
 //! 每台服务器持有一个长连接客户端（UDP / DoT / DoH / DoH3 在一轮测试内复用），
-//! 查询计时只覆盖一次 A 查询；出错时重连并重试一次。
+//! 查询计时只覆盖一次 A 查询；非超时错误（如复用连接被关闭）才重连并重试一次。
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hickory_client::client::{Client, ClientHandle};
-use hickory_proto::ProtoError;
+use hickory_client::{ClientError, ClientErrorKind};
 use hickory_proto::h2::HttpsClientStreamBuilder;
 use hickory_proto::h3::H3ClientStream;
 use hickory_proto::op::ResponseCode;
@@ -16,6 +16,7 @@ use hickory_proto::rr::{DNSClass, Name, RData, RecordType};
 use hickory_proto::runtime::TokioRuntimeProvider;
 use hickory_proto::rustls::{client_config, tls_client_connect};
 use hickory_proto::udp::UdpClientStream;
+use hickory_proto::{ProtoError, ProtoErrorKind};
 use thiserror::Error;
 use tokio::net::lookup_host;
 
@@ -71,6 +72,7 @@ pub fn parse_address(server: &DnsServer) -> Result<Endpoint, DnsError> {
             let default_port = server.protocol.default_port();
             let body = strip_scheme(address, &["udp://", "tls://", "dot://"]);
             let (host, port) = split_host_port(body, default_port)?;
+            check_host(&host)?;
             Ok(Endpoint {
                 host,
                 port,
@@ -87,6 +89,7 @@ pub fn parse_address(server: &DnsServer) -> Result<Endpoint, DnsError> {
                 None => (body, String::new()),
             };
             let (host, port) = split_host_port(authority, 443)?;
+            check_host(&host)?;
             let path = if path.is_empty() {
                 "/dns-query".to_string()
             } else {
@@ -133,6 +136,44 @@ fn split_host_port(body: &str, default_port: u16) -> Result<(String, u16), DnsEr
         return Err(DnsError::Address(format!("无法识别的地址：{body}")));
     }
     Ok((body.to_string(), default_port))
+}
+
+fn check_host(host: &str) -> Result<(), DnsError> {
+    if valid_host(host) {
+        Ok(())
+    } else {
+        Err(DnsError::Address(format!("主机名无效：{host}")))
+    }
+}
+
+/// 主机名或 IP 字面量是否合法：支持裸 IPv6 与带 `%scope` 的 IPv6。
+fn valid_host(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    if let Some((base, scope)) = host.split_once('%') {
+        return base.parse::<std::net::Ipv6Addr>().is_ok()
+            && !scope.is_empty()
+            && scope
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    }
+    let hostname = host.strip_suffix('.').unwrap_or(host);
+    if hostname.is_empty() || hostname.len() > 253 {
+        return false;
+    }
+    hostname.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 /// 把主机名解析为套接字地址，IPv4 优先；IP 字面量直接返回。
@@ -244,7 +285,7 @@ impl DnsClient {
                 .await
             {
                 Err(_) => return Err(DnsError::Timeout),
-                Ok(Err(e)) => return Err(DnsError::Protocol(e.to_string())),
+                Ok(Err(e)) => return Err(map_client_error(e)),
                 Ok(Ok(r)) => r,
             };
         let latency = started.elapsed();
@@ -267,6 +308,25 @@ impl DnsClient {
             }
         }
         Ok(QueryResult { latency, ips })
+    }
+}
+
+/// hickory 自身的超时（UDP 流内置 timeout 与外层 `tokio::time::timeout` 存在竞争）也归为
+/// [`DnsError::Timeout`]，否则会被当作可重连重试的传输错误。
+fn map_client_error(e: ClientError) -> DnsError {
+    let timeout = match e.kind() {
+        ClientErrorKind::Timeout => true,
+        ClientErrorKind::Io(io) => io.kind() == std::io::ErrorKind::TimedOut,
+        ClientErrorKind::Proto(proto) => {
+            matches!(proto.kind(), ProtoErrorKind::Timeout)
+                || matches!(proto.kind(), ProtoErrorKind::Io(io) if io.kind() == std::io::ErrorKind::TimedOut)
+        }
+        _ => false,
+    };
+    if timeout {
+        DnsError::Timeout
+    } else {
+        DnsError::Protocol(e.to_string())
     }
 }
 
@@ -301,6 +361,10 @@ mod tests {
         assert_eq!((e.host.as_str(), e.port), ("9.9.9.9", 53));
         let e = endpoint(Protocol::Udp, "[::1]:53");
         assert_eq!((e.host.as_str(), e.port), ("::1", 53));
+        let e = endpoint(Protocol::Udp, "2001:4860:4860::8888");
+        assert_eq!((e.host.as_str(), e.port), ("2001:4860:4860::8888", 53));
+        let e = endpoint(Protocol::Udp, "udp://[2001:db8::1]:5353");
+        assert_eq!((e.host.as_str(), e.port), ("2001:db8::1", 5353));
     }
 
     #[test]
@@ -342,6 +406,12 @@ mod tests {
         assert!(parse_address(&server(Protocol::Udp, "8.8.8.8:abc")).is_err());
         assert!(parse_address(&server(Protocol::Doh, "ftp://x.com/dns-query")).is_err());
         assert!(parse_address(&server(Protocol::Udp, "[::1")).is_err());
+        // 非法主机名与别的协议前缀
+        assert!(parse_address(&server(Protocol::Udp, "tcp://1.1.1.1")).is_err());
+        assert!(parse_address(&server(Protocol::Udp, "a b")).is_err());
+        assert!(parse_address(&server(Protocol::Udp, "-bad.example")).is_err());
+        assert!(parse_address(&server(Protocol::Udp, "bad..example")).is_err());
+        assert!(parse_address(&server(Protocol::Doh, "https://exa mple.com/dns-query")).is_err());
     }
 
     #[test]

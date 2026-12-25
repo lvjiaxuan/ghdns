@@ -108,9 +108,10 @@ pub fn save_config(app: AppHandle, mut config: AppConfig) -> Result<AppConfig, S
     // 系统 DNS 是运行时生成的，不落盘
     config.servers.retain(|s| !s.is_system);
     let state = app.state::<AppState>();
-    ghdns_core::config::save_app_config(&state.data_dir, &config).map_err(|e| e.to_string())?;
-    *state.config.lock().unwrap() = config.clone();
-    Ok(config)
+    let saved =
+        ghdns_core::config::save_app_config(&state.data_dir, &config).map_err(|e| e.to_string())?;
+    *state.config.lock().unwrap() = saved.clone();
+    Ok(saved)
 }
 
 #[tauri::command]

@@ -107,6 +107,10 @@ pub enum ConfigError {
     Parse(#[from] toml::de::Error),
     #[error("序列化配置失败：{0}")]
     Serialize(#[from] toml::ser::Error),
+    #[error("DNS 服务器「{name}」地址无效：{reason}")]
+    InvalidServer { name: String, reason: String },
+    #[error("域名「{domain}」格式无效：{reason}")]
+    InvalidDomain { domain: String, reason: String },
 }
 
 /// 应用数据目录：`%APPDATA%\ghdns`（取不到时退回当前目录下的 `ghdns-data`）。
@@ -149,20 +153,57 @@ pub fn load_app_config(dir: &Path) -> Result<AppConfig, ConfigError> {
         }
         Err(e) => return Err(e.into()),
     };
-    Ok(normalize(toml::from_str::<AppConfig>(&text)?))
+    let config = normalize(toml::from_str::<AppConfig>(&text)?);
+    // 手改配置文件可能写入无效条目：加载时不丢弃，只提示，避免整个配置被默认值覆盖
+    if let Err(e) = validate_app_config(&config) {
+        tracing::warn!(error = %e, "config.toml 中存在无效配置，请在界面中修正");
+    }
+    Ok(config)
 }
 
-pub fn save_app_config(dir: &Path, config: &AppConfig) -> Result<(), ConfigError> {
+/// 校验、规范化后写入 `config.toml`，返回实际保存的配置（去重后的结果）。
+pub fn save_app_config(dir: &Path, config: &AppConfig) -> Result<AppConfig, ConfigError> {
+    let config = normalize(config.clone());
+    validate_app_config(&config)?;
     fs::create_dir_all(dir)?;
-    write_atomic(&config_path(dir), &toml::to_string_pretty(config)?)?;
-    Ok(())
+    write_atomic(&config_path(dir), &toml::to_string_pretty(&config)?)?;
+    Ok(config)
 }
 
 /// 恢复默认配置并返回。
 pub fn reset_app_config(dir: &Path) -> Result<AppConfig, ConfigError> {
-    let default = AppConfig::default();
-    save_app_config(dir, &default)?;
-    Ok(default)
+    save_app_config(dir, &AppConfig::default())
+}
+
+/// 保存前校验：服务器地址必须能按协议解析，域名必须是合法 DNS 名称。
+pub fn validate_app_config(config: &AppConfig) -> Result<(), ConfigError> {
+    for server in &config.servers {
+        let name = server.name.trim();
+        if name.is_empty() {
+            return Err(ConfigError::InvalidServer {
+                name: "未命名".to_string(),
+                reason: "名称不能为空".to_string(),
+            });
+        }
+        crate::dns::parse_address(server).map_err(|e| ConfigError::InvalidServer {
+            name: name.to_string(),
+            reason: e.to_string(),
+        })?;
+    }
+    for domain in &config.domains {
+        let name = domain.name.trim();
+        if name.is_empty() {
+            return Err(ConfigError::InvalidDomain {
+                domain: "未命名".to_string(),
+                reason: "域名不能为空".to_string(),
+            });
+        }
+        crate::dns::domain_name(name).map_err(|e| ConfigError::InvalidDomain {
+            domain: name.to_string(),
+            reason: e.to_string(),
+        })?;
+    }
+    Ok(())
 }
 
 /// 读取 `settings.toml`；文件不存在时返回默认设置（不落盘，首次保存时再写）。
@@ -181,21 +222,40 @@ pub fn save_settings(dir: &Path, settings: &Settings) -> Result<(), ConfigError>
     Ok(())
 }
 
+/// 去重用的键：地址能解析时按 `协议|主机|端口|路径` 比较，等价写法（如裸 IPv6 与
+/// `udp://[...]`、DoH URL 省略默认路径）会合并；无法解析时退回原始文本比较。
+fn server_key(server: &DnsServer) -> String {
+    match crate::dns::parse_address(server) {
+        Ok(e) => format!(
+            "{}|{}|{}|{}",
+            server.protocol.label(),
+            e.host.to_ascii_lowercase(),
+            e.port,
+            e.path
+        ),
+        Err(_) => format!(
+            "{}|{}",
+            server.protocol.label(),
+            server.address.trim().to_ascii_lowercase()
+        ),
+    }
+}
+
 /// 去掉空名字的条目并去重，避免配置手改出错后整轮测试跑空。
 fn normalize(config: AppConfig) -> AppConfig {
     let mut servers: Vec<DnsServer> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for mut s in config.servers {
         s.name = s.name.trim().to_string();
         s.address = s.address.trim().to_string();
         if s.name.is_empty() || s.address.is_empty() {
             continue;
         }
-        if servers
-            .iter()
-            .any(|x| x.address == s.address && x.protocol == s.protocol)
-        {
+        let key = server_key(&s);
+        if seen.contains(&key) {
             continue;
         }
+        seen.push(key);
         servers.push(s);
     }
 
@@ -260,6 +320,93 @@ mod tests {
     fn empty_file_yields_empty_lists() {
         let c: AppConfig = toml::from_str("").unwrap();
         assert!(c.servers.is_empty() && c.domains.is_empty());
+    }
+
+    #[test]
+    fn default_config_is_valid() {
+        assert!(validate_app_config(&AppConfig::default()).is_ok());
+    }
+
+    #[test]
+    fn normalize_merges_equivalent_address_forms() {
+        let c: AppConfig = toml::from_str(
+            r#"
+[[servers]]
+name = "v6-a"
+address = "2606:4700:4700::1111"
+protocol = "udp"
+[[servers]]
+name = "v6-b"
+address = "udp://[2606:4700:4700::1111]:53"
+protocol = "udp"
+[[servers]]
+name = "doh-a"
+address = "https://dns.alidns.com"
+protocol = "doh"
+[[servers]]
+name = "doh-b"
+address = "https://DNS.ALIDNS.COM/dns-query"
+protocol = "doh"
+[[servers]]
+name = "doh-port"
+address = "https://dns.alidns.com:8443/dns-query"
+protocol = "doh"
+"#,
+        )
+        .unwrap();
+        let c = normalize(c);
+        let names: Vec<&str> = c.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["v6-a", "doh-a", "doh-port"]);
+    }
+
+    #[test]
+    fn validation_rejects_invalid_server_and_domain() {
+        let mut config = AppConfig::default();
+        config
+            .servers
+            .push(DnsServer::new("坏地址", "tcp://1.1.1.1", Protocol::Udp));
+        let err = validate_app_config(&config).unwrap_err().to_string();
+        assert!(err.contains("坏地址"), "{err}");
+
+        let mut config = AppConfig::default();
+        config.domains.push(Domain::new("a b", "github"));
+        assert!(validate_app_config(&config).is_err());
+
+        let mut config = AppConfig::default();
+        config
+            .servers
+            .push(DnsServer::new("", "1.1.1.1", Protocol::Udp));
+        assert!(validate_app_config(&config).is_err());
+    }
+
+    #[test]
+    fn save_rejects_invalid_config_without_touching_disk() {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ghdns-invalid-test-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut config = AppConfig::default();
+        config
+            .servers
+            .push(DnsServer::new("坏端口", "1.1.1.1:99999", Protocol::Udp));
+        assert!(save_app_config(&dir, &config).is_err());
+        assert!(!config_path(&dir).exists());
+
+        // 等价写法保存时合并，并返回合并后的配置
+        let mut config = AppConfig::default();
+        config
+            .servers
+            .push(DnsServer::new("重复", "udp://127.0.0.1", Protocol::Udp));
+        config
+            .servers
+            .push(DnsServer::new("重复2", "127.0.0.1", Protocol::Udp));
+        let saved = save_app_config(&dir, &config).unwrap();
+        assert_eq!(saved.servers.len(), config.servers.len() - 1);
+        assert_eq!(load_app_config(&dir).unwrap(), saved);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

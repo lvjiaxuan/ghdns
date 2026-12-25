@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Semaphore, mpsc, watch};
 
-use crate::dns::DnsClient;
+use crate::dns::{DnsClient, DnsError};
 use crate::model::{
     BestChange, BestIp, ChangeKind, DnsServer, DomainIp, DomainReport, PortResult, RoundOptions,
     RoundReport, ServerReport,
@@ -406,26 +406,34 @@ async fn run_server(
                     return outcome;
                 }
             };
-            // 首次出错时重连并重试一次，只以最终结果计分
-            if result.is_err() {
-                let reconnect = DnsClient::connect(server, timeout);
-                if let Ok(reconnected) = tokio::select! {
-                    r = reconnect => r,
-                    _ = wait_cancelled(cancel) => {
-                        outcome.total = total;
-                        return outcome;
-                    }
-                } {
-                    client = reconnected;
+            // 只有非超时错误（如复用连接被对端关闭）才重连并重试一次；
+            // 超时直接计失败，避免不可达服务器每条查询都等两次超时，也避免掩盖失败率
+            if let Err(e) = &result {
+                if !matches!(e, DnsError::Timeout) {
+                    let reconnect = DnsClient::connect(server, timeout);
+                    let reconnected = tokio::select! {
+                        r = reconnect => r,
+                        _ = wait_cancelled(cancel) => {
+                            outcome.total = total;
+                            return outcome;
+                        }
+                    };
+                    result = match reconnected {
+                        Ok(new_client) => {
+                            client = new_client;
+                            let query = client.query(domain, timeout);
+                            tokio::select! {
+                                r = query => r,
+                                _ = wait_cancelled(cancel) => {
+                                    outcome.total = total;
+                                    return outcome;
+                                }
+                            }
+                        }
+                        // 重连失败时如实记录重连错误，不再拿旧连接硬试
+                        Err(reconnect_err) => Err(reconnect_err),
+                    };
                 }
-                let query = client.query(domain, timeout);
-                result = tokio::select! {
-                    r = query => r,
-                    _ = wait_cancelled(cancel) => {
-                        outcome.total = total;
-                        return outcome;
-                    }
-                };
             }
 
             match result {
@@ -665,6 +673,46 @@ mod tests {
         assert!((score(2, 4, two_successes) - (1.0 / 0.2) * 0.25).abs() < 1e-9);
         assert_eq!(score(0, 4, Duration::ZERO), 0.0);
         assert_eq!(avg_ms(0, Duration::from_millis(10)), None);
+    }
+
+    #[tokio::test]
+    async fn timed_out_queries_are_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 本地 UDP 黑洞：收包但不回包，查询必然超时。统计收到的报文数即可看出是否重试
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let received = Arc::new(AtomicUsize::new(0));
+        let counter = received.clone();
+        let recv = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while socket.recv_from(&mut buf).await.is_ok() {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let (events_tx, _events_rx) = mpsc::channel(16);
+        let params = RoundParams {
+            round: 1,
+            servers: vec![DnsServer::new(
+                "blackhole",
+                addr.to_string(),
+                crate::model::Protocol::Udp,
+            )],
+            domains: vec!["github.com".to_string()],
+            options: RoundOptions {
+                queries_per_domain: 1,
+                timeout: Duration::from_millis(150),
+                ..RoundOptions::default()
+            },
+        };
+        let (_never_cancel, cancel) = watch::channel(false);
+        let report = run_round(&params, &[], cancel, events_tx).await.unwrap();
+        recv.abort();
+
+        assert_eq!(report.servers[0].success, 0);
+        // 预热 1 次 + 正式查询 1 次；若超时也重试则会是 3 次
+        assert_eq!(received.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
