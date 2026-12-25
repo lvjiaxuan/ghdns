@@ -58,7 +58,8 @@ pub struct DnsServer {
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// 由系统 DNS 自动生成、不写入配置文件的服务器。
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// 前端读 camelCase 的 `isSystem`；`alias` 兼容手改 config.toml 时写的 `is_system`。
+    #[serde(default, rename = "isSystem", alias = "is_system", skip_serializing_if = "is_false")]
     pub is_system: bool,
 }
 

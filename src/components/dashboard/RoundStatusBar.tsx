@@ -6,11 +6,17 @@ import { api, toErrorMessage } from "@/lib/tauri"
 import { useAppStore } from "@/stores/app"
 import { useRoundStore } from "@/stores/round"
 
+/** “立即测试”的文案：开启自动写入时如实说明会写 hosts（与托盘菜单一致）。 */
+export function runRoundLabel(autoWriteHosts: boolean): string {
+  return autoWriteHosts ? "测试并写入 hosts" : "立即测试"
+}
+
 /** 顶部状态条：空闲 / 测试中 / 轮询中、进度条、下次执行倒计时、立即测试 / 取消。 */
 export function RoundStatusBar() {
   const { busy, round, started, progress } = useRoundStore()
   const poll = useAppStore((s) => s.poll)
   const notify = useAppStore((s) => s.notify)
+  const runLabel = useAppStore((s) => runRoundLabel(s.settings.autoWriteHosts))
 
   const now = useNow(poll.running && !busy)
   const countdown = poll.nextRunAt && now ? formatCountdown(poll.nextRunAt - now) : null
@@ -65,7 +71,7 @@ export function RoundStatusBar() {
           }}
         >
           {busy ? <Loader2 aria-hidden="true" className="animate-spin" /> : <Play aria-hidden="true" />}
-          立即测试
+          {runLabel}
         </Button>
         {poll.running ? (
           <Button size="sm" variant="outline" onClick={() => api.stopPolling().catch((e) => notify(toErrorMessage(e)))}>

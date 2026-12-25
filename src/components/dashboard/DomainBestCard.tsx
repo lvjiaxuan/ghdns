@@ -1,59 +1,41 @@
-import { Copy, PencilLine, TrendingDown, TrendingUp } from "lucide-react"
-
 import { LatencyBadge } from "@/components/dashboard/LatencyBadge"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { api, toErrorMessage } from "@/lib/tauri"
-import { useAppStore } from "@/stores/app"
-import type { BestChange, BestIp } from "@/lib/types"
+import type { BestIp } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-const CHANGE_TEXT: Record<BestChange["kind"], { label: string; Icon: typeof TrendingUp; className: string }> = {
-  added: { label: "新增", Icon: TrendingUp, className: "text-emerald-600 dark:text-emerald-400" },
-  changed: { label: "变化", Icon: TrendingUp, className: "text-amber-600 dark:text-amber-400" },
-  removed: { label: "失去", Icon: TrendingDown, className: "text-red-600 dark:text-red-400" },
+/** 该域名的最优 IP 与 hosts 区块的关系。 */
+export type HostsMatch = "written" | "stale" | "none"
+
+const HOSTS_MATCH: Record<HostsMatch, { label: string; title: string; className: string }> = {
+  written: { label: "已写入", title: "hosts 中该域名已指向这个 IP", className: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300" },
+  stale: { label: "待更新", title: "hosts 中该域名指向的是另一个 IP，可重新写入", className: "bg-amber-500/15 text-amber-700 dark:text-amber-300" },
+  none: { label: "未写入", title: "hosts 区块中没有该域名", className: "text-muted-foreground" },
 }
 
 interface Props {
   best: BestIp
-  change?: BestChange
+  /** 解析出该 IP 的 DNS 服务器名称。 */
+  sources: string[]
+  hostsMatch: HostsMatch
 }
 
-/** 每个域名的最优 IP 卡片。 */
-export function DomainBestCard({ best, change }: Props) {
-  const notify = useAppStore((s) => s.notify)
-  const writeHosts = useWriteHosts()
-  const changeInfo = change ? CHANGE_TEXT[change.kind] : null
-  const ChangeIcon = changeInfo?.Icon
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(best.ip)
-      notify(`已复制 ${best.ip}`)
-    } catch {
-      notify("复制失败")
-    }
-  }
-
+/** 每个域名的最优 IP 卡片：只展示信息，写入 hosts 由区域标题栏统一操作。 */
+export function DomainBestCard({ best, sources, hostsMatch }: Props) {
+  const match = HOSTS_MATCH[hostsMatch]
   return (
-    <Card className="gap-3 py-4">
-      <CardContent className="flex flex-col gap-3 px-4">
+    <Card className="gap-2 py-3">
+      <CardContent className="flex flex-col gap-2 px-4">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="truncate font-medium" title={best.domain}>
               {best.domain}
             </div>
-            <div className="text-xs text-muted-foreground">
-              第 {best.port} 端口 · {changeInfo ? `较上轮${changeInfo.label}` : "较上轮无变化"}
-            </div>
+            <div className="text-xs text-muted-foreground">端口 {best.port}</div>
           </div>
-          {changeInfo && ChangeIcon && (
-            <Badge variant="outline" className={cn("shrink-0 gap-1", changeInfo.className)}>
-              <ChangeIcon aria-hidden="true" className="size-3" />
-              {changeInfo.label}
-            </Badge>
-          )}
+          <Badge variant="outline" className={cn("shrink-0", match.className)} title={match.title}>
+            {match.label}
+          </Badge>
         </div>
 
         <div className="flex items-center gap-2">
@@ -61,10 +43,19 @@ export function DomainBestCard({ best, change }: Props) {
           <LatencyBadge ms={best.latencyMs} />
         </div>
 
+        <div className="truncate text-xs text-muted-foreground" title={sources.join("、")}>
+          DNS：{sources.length > 0 ? sources.join("、") : "—"}
+        </div>
+
         <div className="flex flex-wrap items-center gap-1">
           {best.reachablePorts.length > 0 ? (
             best.reachablePorts.map((p) => (
-              <Badge key={p} variant="secondary" className={cn("font-mono text-[11px]", p === best.port && "bg-primary/15 text-primary")}>
+              <Badge
+                key={p}
+                variant="secondary"
+                className={cn("font-mono text-[11px]", p === best.port && "bg-primary/15 text-primary")}
+                title={p === best.port ? "延迟最低的端口" : undefined}
+              >
                 :{p}
               </Badge>
             ))
@@ -72,35 +63,7 @@ export function DomainBestCard({ best, change }: Props) {
             <span className="text-xs text-muted-foreground">无可达端口</span>
           )}
         </div>
-
-        <div className="flex items-center gap-2">
-          <Button size="xs" variant="outline" onClick={copy}>
-            <Copy aria-hidden="true" />
-            复制 IP
-          </Button>
-          <Button size="xs" variant="outline" onClick={() => void writeHosts()}>
-            <PencilLine aria-hidden="true" />
-            写入 hosts
-          </Button>
-        </div>
       </CardContent>
     </Card>
   )
-}
-
-/** “写入 hosts”动作：写入后刷新区块并给出提示。 */
-export function useWriteHosts() {
-  const notify = useAppStore((s) => s.notify)
-  const refreshHosts = useAppStore((s) => s.refreshHosts)
-  const refreshHistory = useAppStore((s) => s.refreshHistory)
-  return async () => {
-    try {
-      const result = await api.writeHosts()
-      await Promise.all([refreshHosts(), refreshHistory()])
-      if (result.changed) notify(result.flushed ? "hosts 已写入并刷新 DNS 缓存" : "hosts 已写入，但刷新 DNS 缓存失败")
-      else notify("hosts 中已是最新的最优 IP，无需改动")
-    } catch (e) {
-      notify(toErrorMessage(e))
-    }
-  }
 }

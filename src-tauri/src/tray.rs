@@ -16,6 +16,12 @@ const ICON_ACTIVE: &[u8] = include_bytes!("../icons/tray-active.png");
 const ICON_ERROR: &[u8] = include_bytes!("../icons/tray-error.png");
 
 static TOGGLE_ITEM: OnceLock<MenuItem<tauri::Wry>> = OnceLock::new();
+static RUN_ITEM: OnceLock<MenuItem<tauri::Wry>> = OnceLock::new();
+
+/// “立即测试”菜单项的文案：开启自动写入时如实说明会写 hosts（与状态栏按钮保持一致）。
+pub fn run_round_label(auto_write_hosts: bool) -> &'static str {
+    if auto_write_hosts { "测试并写入 hosts" } else { "立即测试" }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayStatus {
@@ -84,6 +90,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
     let _ = TOGGLE_ITEM.set(toggle);
+    let _ = RUN_ITEM.set(run);
     state::set_tray(tray);
     refresh(app);
     Ok(())
@@ -143,6 +150,10 @@ pub fn refresh(app: &AppHandle) {
         } else {
             "开始轮询"
         });
+    }
+    let auto_write_hosts = state.settings.lock().unwrap().auto_write_hosts;
+    if let Some(item) = RUN_ITEM.get() {
+        let _ = item.set_text(run_round_label(auto_write_hosts));
     }
 }
 

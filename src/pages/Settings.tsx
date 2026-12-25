@@ -1,4 +1,4 @@
-import { RotateCcw, Save } from "lucide-react"
+import { RotateCcw } from "lucide-react"
 import { useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -45,7 +45,7 @@ function ToggleRow({ label, hint, checked, onChange }: { label: string; hint: st
   )
 }
 
-/** 设置页：轮询、端口、查询参数、自动化、窗口与主题。保存后立即生效。 */
+/** 设置页：轮询、端口、查询参数、自动化、窗口与主题。修改后自动保存并立即生效。 */
 export function Settings() {
   const settings = useAppStore((s) => s.settings)
   const saveSettings = useAppStore((s) => s.saveSettings)
@@ -53,7 +53,6 @@ export function Settings() {
   const notify = useAppStore((s) => s.notify)
   const [draft, setDraft] = useState<Settings>(settings)
   const [portsText, setPortsText] = useState(settings.ports.join(", "))
-  const [saving, setSaving] = useState(false)
 
   // 外部（如主题切换）更新设置时同步草稿
   useEffect(() => {
@@ -63,9 +62,8 @@ export function Settings() {
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }))
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(settings) || portsText !== settings.ports.join(", ")
-
-  const save = async () => {
+  // 防抖自动保存：端口或数字输入暂时非法时跳过，等用户输入完整
+  useEffect(() => {
     const ports = Array.from(
       new Set(
         portsText
@@ -76,21 +74,22 @@ export function Settings() {
           .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535),
       ),
     )
-    if (ports.length === 0) {
-      notify("端口至少填写一个（1–65535）")
+    if (ports.length === 0) return
+    if (
+      !Number.isFinite(draft.pollIntervalMin) ||
+      !Number.isFinite(draft.queriesPerDomain) ||
+      !Number.isFinite(draft.timeoutMs) ||
+      !Number.isFinite(draft.concurrency)
+    ) {
       return
     }
-    setSaving(true)
-    try {
-      await saveSettings({ ...draft, ports })
-      setPortsText(ports.join(", "))
-      notify("设置已保存")
-    } catch (e) {
-      notify(toErrorMessage(e))
-    } finally {
-      setSaving(false)
-    }
-  }
+    const next = { ...draft, ports }
+    if (JSON.stringify(next) === JSON.stringify(settings)) return
+    const timer = window.setTimeout(() => {
+      saveSettings(next).catch((e) => notify(toErrorMessage(e)))
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [draft, portsText, settings, saveSettings, notify])
 
   return (
     <div className="flex max-w-3xl flex-col gap-4">
@@ -101,7 +100,7 @@ export function Settings() {
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <NumberField label="轮询间隔（分钟）" hint="1–1440；一轮结束后开始计时" value={draft.pollIntervalMin} min={1} max={1440} onChange={(v) => set("pollIntervalMin", v)} />
-          <ToggleRow label="自动写入 hosts" hint="每轮结束后，若最优 IP 集合有变化则自动写入并刷新 DNS 缓存" checked={draft.autoWriteHosts} onChange={(v) => set("autoWriteHosts", v)} />
+          <ToggleRow label="自动写入 hosts" hint="每轮测试（含手动点击的测试）结束后，若最优 IP 集合有变化则自动写入并刷新 DNS 缓存" checked={draft.autoWriteHosts} onChange={(v) => set("autoWriteHosts", v)} />
           <ToggleRow label="最优 IP 变化时通知" hint="弹出 Windows 通知；提权进程若不显示通知，托盘提示文字仍会更新" checked={draft.notifyOnChange} onChange={(v) => set("notifyOnChange", v)} />
         </CardContent>
       </Card>
@@ -173,13 +172,6 @@ export function Settings() {
           </Button>
         </CardContent>
       </Card>
-
-      <div className="sticky bottom-0 flex justify-end border-t bg-background/90 py-3 backdrop-blur">
-        <Button disabled={!dirty || saving} onClick={() => void save()}>
-          <Save aria-hidden="true" />
-          {saving ? "保存中…" : "保存设置"}
-        </Button>
-      </div>
     </div>
   )
 }
